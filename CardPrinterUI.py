@@ -111,6 +111,20 @@ class CardPrinterUI(_TK_BASE):
         btn("Export PDF…", self.export_pdf)
         btn("Save Preview PNG…", self.save_preview)
         ttk.Separator(toolbar, orient=tk.VERTICAL).pack(side=tk.LEFT, fill=tk.Y, padx=6)
+
+        # Second row, duplex: measuring combs + correction of the back pages (values read from the combs)
+        duplex_bar = ttk.Frame(self, padding=(6, 0, 6, 6))
+        duplex_bar.pack(side=tk.TOP, fill=tk.X)
+        self.duplex_var = tk.BooleanVar(value=False)
+        ttk.Checkbutton(duplex_bar, text="Duplex marks (check registration against the light)",
+                        variable=self.duplex_var).pack(side=tk.LEFT, padx=2)
+        ttk.Label(duplex_bar, text="Back shift  x").pack(side=tk.LEFT, padx=(12, 1))
+        self.shift_x_var = tk.StringVar(value="0")
+        ttk.Entry(duplex_bar, textvariable=self.shift_x_var, width=5).pack(side=tk.LEFT)
+        ttk.Label(duplex_bar, text="y").pack(side=tk.LEFT, padx=(6, 1))
+        self.shift_y_var = tk.StringVar(value="0")
+        ttk.Entry(duplex_bar, textvariable=self.shift_y_var, width=5).pack(side=tk.LEFT)
+        ttk.Label(duplex_bar, text="mm   (x = x comb, y = x comb − d comb)").pack(side=tk.LEFT, padx=(2, 2))
         btn("◀ Prev", self.prev_page)
         self.page_var = tk.StringVar(value="Page 1 / 1")
         ttk.Label(toolbar, textvariable=self.page_var, width=28,
@@ -478,6 +492,13 @@ class CardPrinterUI(_TK_BASE):
             if not path:
                 return
 
+        try:
+            back_shift = (float(self.shift_x_var.get().replace(",", ".") or 0),
+                          float(self.shift_y_var.get().replace(",", ".") or 0))
+        except ValueError:
+            messagebox.showerror("Export PDF", "Back shift x / y must be numbers (mm), e.g. 0,5 or -1.")
+            return
+
         missing = sorted({c["name"] for p in self.pages for c in p
                           if c and not c["path"]})
         if missing:
@@ -518,7 +539,8 @@ class CardPrinterUI(_TK_BASE):
 
         def worker():
             try:
-                printer = CardPrinter(str(path))
+                printer = CardPrinter(str(path), duplex_marks=self.duplex_var.get(),
+                                      back_shift=back_shift)
                 printer.start_pdf()
                 for i, image_paths in enumerate(pages, 1):
                     if progress["cancel"]:

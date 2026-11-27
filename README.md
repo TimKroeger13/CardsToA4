@@ -62,6 +62,25 @@ Note: page 1, 3, 5, … are fronts and get cutting lines; keep fronts and backs
 alternating, and mirror each back row left↔right so backs line up when
 printing duplex (flip on long edge).
 
+## Duplex marks (checking front/back registration)
+
+Tick **Duplex marks** (CLI: `--duplex-marks`) to add measuring combs in a
+black strip at the top and bottom of every page (4.5 mm from the paper edge,
+`--mark-edge`). Print duplex, flip on long edge, and hold the sheet against
+the light: light only passes where both sides are white, so in each comb
+exactly one tick glows. Read its number:
+
+- **x comb** (straight ticks): value = shift of the back to the right, in mm.
+- **d comb** (slanted ticks): measures x and y together;
+  shift down = x value − d value.
+
+Enter the two shifts as **Back shift x / y** (CLI: `--back-shift X,Y`) and
+export again; the backs move by that amount and all combs show 0. The range is
+±2 mm in 0.5 mm steps; if nothing glows the error is larger than 2 mm. If the
+top and bottom combs disagree, the paper is fed at a slight angle.
+
+Without the tick the PDF is exactly the same as before.
+
 ## Running the command line tool
 
 ```
@@ -70,6 +89,11 @@ python CardPrinter.py -l cards.txt <folder>     # simple list, one card per line
 python CardPrinter.py -b <folder>               # all images, alphabetical
 python CardPrinter.py <folder>                  # interactive mode
 ```
+
+Layout options for `-p` (default: 6.3 × 9 cm cards, 3 mm gaps, 3×3 grid):
+`--size 3x3 --gap 0 --grid 6x9` (e.g. 3 × 3 cm markers), `--no-cutlines`,
+`--white` (white page instead of black), `--duplex-marks`, `--back-shift X,Y`,
+`--mark-edge MM`. `-o` sets the output file.
 
 ## Layout file format
 

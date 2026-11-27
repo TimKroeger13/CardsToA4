@@ -16,7 +16,7 @@ import sys
 from pathlib import Path
 from reportlab.pdfgen import canvas
 from reportlab.lib.pagesizes import A4
-from reportlab.lib.units import cm
+from reportlab.lib.units import cm, mm
 from reportlab.lib.utils import ImageReader
 from reportlab.lib.colors import HexColor
 from PIL import Image
@@ -24,46 +24,59 @@ import argparse
 import io
 from tqdm import tqdm
 
+# Duplex marks: measuring combs in a black strip at the top and bottom of every page.
+# Front: white lines + labels. Back: white ticks, each shifted by another value (0.5 mm steps).
+# Light only passes where both sides are white, so against the light the tick lying on its line glows.
+# x comb (vertical ticks): value = how far to shift the back to the right (mm, seen from the front).
+# d comb (45 degree ticks): measures x and y together; shift down = x value - d value.
+# Assumes duplex printing flipped on the long edge (back page mirrored left-right).
+MARK_VALUES = [-2 + 0.5 * i for i in range(9)]
+MARK_STRIP = 4.0      # mm, height of the strip (cards: the cutting line starts right below it)
+MARK_X_CELL = 6.0     # mm, wider than the measuring range so no tick reaches the next cell
+MARK_D_CELL = 9.0
+MARK_LINE = 2.5       # mm, length of lines and ticks; the labels sit below them
+
+
 class CardPrinter:
-    def __init__(self, output_filename="cards_output.pdf", optimize=True):
-        """Initialize the card printer with output filename"""
+    def __init__(self, output_filename="cards_output.pdf", optimize=True,
+                 size=(6.3, 9), gap=0.3, grid=(3, 3), cutlines=True, white=False,
+                 duplex_marks=False, back_shift=(0, 0), mark_edge=4.5):
+        """Initialize the card printer with output filename.
+        size = (width, height) in cm, gap between cards in cm, grid = (columns, rows).
+        Default: 6.3 x 9 cm cards, 3 mm gaps, 3x3 grid (markers: size (3, 3), gap 0, grid (6, 9)).
+        duplex_marks: measuring combs to check the duplex registration against the light.
+        back_shift: (x, y) in mm, moves the back pages (x right, y down, seen from the front).
+        mark_edge: distance of the combs from the paper edge in mm (printers don't print to the edge)."""
         self.output_filename = output_filename
         self.optimize = optimize
+        self.cutlines = cutlines
+        self.white = white
+        self.duplex_marks = duplex_marks
+        self.back_shift = back_shift
+        self.mark_edge = mark_edge
         self.page_width, self.page_height = A4
-        
+
         # Image dimensions in cm
-        self.img_width = 6.3 * cm
-        self.img_height = 9 * cm
-        
-        # Safety margin between cards (3mm = 0.3cm)
-        self.margin = 0.3 * cm
-        
-        # Calculate positions for 3x3 grid with 3mm spacing
-        # A4 width = 21cm, A4 height = 29.7cm
-        # Total width needed: 3 cards * 6.3cm + 2 gaps * 0.3cm = 18.9cm + 0.6cm = 19.5cm
-        # Total height needed: 3 cards * 9cm + 2 gaps * 0.3cm = 27cm + 0.6cm = 27.6cm
-        # Left margin: (21 - 19.5) / 2 = 0.75cm
-        # Top margin: (29.7 - 27.6) / 2 = 1.05cm
-        
-        left_margin = 0.75 * cm
-        top_margin = 1.05 * cm
-        
-        # Position coordinates for 9 cards (3x3 grid) with 3mm spacing
+        self.img_width = size[0] * cm
+        self.img_height = size[1] * cm
+
+        # Safety margin between cards (cards: 3mm = 0.3cm)
+        self.margin = gap * cm
+
+        # Grid centered on A4
+        # Cards: 3 * 6.3cm + 2 * 0.3cm = 19.5cm wide -> 0.75cm left; 3 * 9cm + 2 * 0.3cm = 27.6cm high -> 1.05cm top
+        cols, rows = grid
+        self.per_page = cols * rows
+        left_margin = (self.page_width - cols * self.img_width - (cols - 1) * self.margin) / 2
+        top_margin = (self.page_height - rows * self.img_height - (rows - 1) * self.margin) / 2
+
+        # Position coordinates, row by row from the top left
         self.positions = [
-            # Row 1 (top)
-            (left_margin, self.page_height - top_margin - self.img_height),   # Top-left
-            (left_margin + self.img_width + self.margin, self.page_height - top_margin - self.img_height),   # Top-middle
-            (left_margin + 2 * (self.img_width + self.margin), self.page_height - top_margin - self.img_height),  # Top-right
-            # Row 2 (middle)
-            (left_margin, self.page_height - top_margin - 2 * self.img_height - self.margin),  # Middle-left
-            (left_margin + self.img_width + self.margin, self.page_height - top_margin - 2 * self.img_height - self.margin),  # Middle-middle
-            (left_margin + 2 * (self.img_width + self.margin), self.page_height - top_margin - 2 * self.img_height - self.margin), # Middle-right
-            # Row 3 (bottom)
-            (left_margin, self.page_height - top_margin - 3 * self.img_height - 2 * self.margin),  # Bottom-left
-            (left_margin + self.img_width + self.margin, self.page_height - top_margin - 3 * self.img_height - 2 * self.margin),  # Bottom-middle
-            (left_margin + 2 * (self.img_width + self.margin), self.page_height - top_margin - 3 * self.img_height - 2 * self.margin), # Bottom-right
+            (left_margin + c * (self.img_width + self.margin),
+             self.page_height - top_margin - (r + 1) * self.img_height - r * self.margin)
+            for r in range(rows) for c in range(cols)
         ]
-        
+
         # Cutting line positions are the same as card positions
         # They will be drawn as rectangles overlaid on the cards to show exact cut lines
         self.cutting_positions = self.positions
@@ -108,6 +121,8 @@ class CardPrinter:
         
     def draw_background(self):
         """Draw black background for the entire page"""
+        if self.white:
+            return
         self.c.setFillColorRGB(0, 0, 0)
         self.c.rect(0, 0, self.page_width, self.page_height, fill=1, stroke=0)
         
@@ -128,8 +143,8 @@ class CardPrinter:
             return False
             
         self.current_page_images.append(image_path)
-        
-        if len(self.current_page_images) == 9:
+
+        if len(self.current_page_images) == self.per_page:
             self._create_page()
             self.current_page_images = []
         
@@ -145,8 +160,15 @@ class CardPrinter:
         # Draw black background
         self.draw_background()
 
-        # Draw cutting lines only on odd pages (front pages)
-        if self.page_count % 2 == 1:
+        # Back pages: move everything but the background by the measured correction
+        front = self.page_count % 2 == 1
+        shifted = not front and tuple(self.back_shift) != (0, 0)
+        if shifted:
+            self.c.saveState()
+            self.c.translate(-self.back_shift[0] * mm, -self.back_shift[1] * mm)
+
+        # Draw cutting lines only on odd pages (front pages); without gaps they go on top (see below)
+        if front and self.cutlines and self.margin > 0:
             self.draw_cutting_lines()
 
         for i, img_path in enumerate(image_paths):
@@ -168,7 +190,73 @@ class CardPrinter:
                 except Exception as e:
                     print(f"Error adding image {img_path}: {e}")
 
+        # Without gaps the images would hide the cutting lines
+        if front and self.cutlines and self.margin == 0:
+            self.draw_cutting_lines()
+
+        if self.duplex_marks:
+            self.draw_duplex_marks(front)
+
+        if shifted:
+            self.c.restoreState()
+
         self.c.showPage()
+
+    def draw_duplex_marks(self, front):
+        """Measuring combs at the top and bottom (see MARK_* above). Coordinates in mm from the
+        top left of the front page; the back page is mirrored left-right."""
+        c = self.c
+        W, H = self.page_width / mm, self.page_height / mm
+
+        def point(x, y):
+            return ((x if front else W - x) * mm, (H - y) * mm)
+
+        def shape(points):
+            path = c.beginPath()
+            path.moveTo(*point(*points[0]))
+            for p in points[1:]:
+                path.lineTo(*point(*p))
+            path.close()
+            c.drawPath(path, fill=1, stroke=0)
+
+        def box(x0, y0, x1, y1):
+            shape([(x0, y0), (x1, y0), (x1, y1), (x0, y1)])
+
+        def label(v):
+            return '0' if v == 0 else f'{v:+.1f}'.replace('.', ',').replace(',0', '')
+
+        n = len(MARK_VALUES)
+        total = n * (MARK_X_CELL + MARK_D_CELL) + 8
+        x_start = (W - total) / 2
+        d_start = x_start + n * MARK_X_CELL + 8
+        for top in (self.mark_edge, H - self.mark_edge - MARK_STRIP):
+            c.setFillColorRGB(0, 0, 0)
+            box(x_start - 6, top, x_start + total + 2, top + MARK_STRIP)
+            c.setFillColorRGB(1, 1, 1)
+            c.setFont('Helvetica', 3.5)
+            text_y = top + MARK_STRIP - 0.4
+
+            # x comb: vertical line in the middle of each cell, on the back a tick shifted by v
+            for i, v in enumerate(MARK_VALUES):
+                mid = x_start + (i + 0.5) * MARK_X_CELL
+                if front:
+                    box(mid - 0.2, top, mid + 0.2, top + MARK_LINE)
+                    c.drawCentredString(*point(mid, text_y), label(v))
+                else:
+                    box(mid + v - 0.25, top + 0.1, mid + v + 0.25, top + MARK_LINE - 0.1)
+
+            # d comb: 45 degree line (down to the right), on the back shifted right by v
+            for i, v in enumerate(MARK_VALUES):
+                a = d_start + i * MARK_D_CELL + 3.0 + (0 if front else v)
+                w = 0.2 if front else 0.25
+                shape([(a - w, top), (a + w, top),
+                       (a + w + MARK_LINE, top + MARK_LINE), (a - w + MARK_LINE, top + MARK_LINE)])
+                if front:
+                    c.drawCentredString(*point(a + MARK_LINE / 2, text_y), label(v))
+
+            if front:
+                c.drawString(*point(x_start - 4.5, text_y), 'x')
+                c.drawString(*point(d_start - 4.5, text_y), 'd')
 
     def create_page_with_images(self, image_paths):
         """Create a complete page with exactly the provided images"""
@@ -181,7 +269,7 @@ class CardPrinter:
     def finalize(self):
         """Finalize the PDF, handling any remaining images"""
         if self.current_page_images and self.c:
-            while len(self.current_page_images) < 9:
+            while len(self.current_page_images) < self.per_page:
                 self.current_page_images.append(None)
             self._render_page(self.current_page_images)
             self.current_page_images = []
@@ -231,7 +319,7 @@ def find_image_match(card_name, images_dict, images_list):
     else:
         return (None, "not_found")
 
-def parse_batch_file(batch_file_path, images_dict, images_list):
+def parse_batch_file(batch_file_path, images_dict, images_list, per_page=9):
     """
     Parse batch file and validate all card references.
     Returns (pages, errors) where pages is list of card lists, errors is list of issues
@@ -255,9 +343,9 @@ def parse_batch_file(batch_file_path, images_dict, images_list):
         # Handle newpage marker
         if line == r'\newpage':
             if current_page_cards:
-                # Check if page has exactly 9 cards
-                if len(current_page_cards) != 9:
-                    errors.append(f"Line {line_num}: Page #{len(pages)+1} has {len(current_page_cards)} cards (should be exactly 9)")
+                # Check if page is full
+                if len(current_page_cards) != per_page:
+                    errors.append(f"Line {line_num}: Page #{len(pages)+1} has {len(current_page_cards)} cards (should be exactly {per_page})")
                 
                 pages.append(current_page_cards)
                 current_page_cards = []
@@ -281,25 +369,26 @@ def parse_batch_file(batch_file_path, images_dict, images_list):
     
     # Handle last page if exists
     if current_page_cards:
-        if len(current_page_cards) != 9:
-            errors.append(f"End of file: Final page #{len(pages)+1} has {len(current_page_cards)} cards (should be exactly 9)")
+        if len(current_page_cards) != per_page:
+            errors.append(f"End of file: Final page #{len(pages)+1} has {len(current_page_cards)} cards (should be exactly {per_page})")
         pages.append(current_page_cards)
     
     return pages, errors
 
-def batch_mode_with_pages(folder_path, batch_file, optimize=True):
+def batch_mode_with_pages(folder_path, batch_file, optimize=True, output="cards_output.pdf", **layout):
     """Process batch file with \newpage markers"""
     images_dict, images_list = get_images_dict(folder_path)
-    
+
     if not images_list:
         print(f"Error: No images found in {folder_path}")
         return
-    
+
     print(f"Found {len(images_list)} images in folder")
     print(f"Parsing batch file: {batch_file}\n")
-    
+
     # Parse and validate
-    pages, errors = parse_batch_file(batch_file, images_dict, images_list)
+    printer = CardPrinter(output, optimize=optimize, **layout)
+    pages, errors = parse_batch_file(batch_file, images_dict, images_list, printer.per_page)
     
     # Report validation results
     print("="*70)
@@ -331,7 +420,6 @@ def batch_mode_with_pages(folder_path, batch_file, optimize=True):
         print(f"Match summary: {total_exact} exact matches, {total_prefix} prefix matches\n")
     
     # Create PDF with progress bar
-    printer = CardPrinter(optimize=optimize)
     printer.start_pdf()
     
     print("Creating PDF with 3mm safety margins and cutting lines on odd pages...")
@@ -503,8 +591,30 @@ Batch file with \\newpage format:
                        help='Text file with card names and \\newpage markers')
     parser.add_argument('--no-optimize', action='store_true',
                        help='Disable image optimization (may be slower)')
-    
+    parser.add_argument('--size', default='6.3x9', metavar='WxH',
+                       help='Card size in cm (default: 6.3x9, markers: 3x3)')
+    parser.add_argument('--gap', type=float, default=0.3,
+                       help='Gap between cards in cm (default: 0.3, markers: 0)')
+    parser.add_argument('--grid', default='3x3', metavar='COLSxROWS',
+                       help='Cards per page (default: 3x3, markers: 6x9)')
+    parser.add_argument('--no-cutlines', action='store_true',
+                       help='No white cutting lines')
+    parser.add_argument('--white', action='store_true',
+                       help='White page background instead of black')
+    parser.add_argument('--duplex-marks', action='store_true',
+                       help='Measuring combs at the top and bottom to check duplex registration against the light')
+    parser.add_argument('--back-shift', default='0,0', metavar='X,Y',
+                       help='Move back pages X mm right and Y mm down, seen from the front (read from the combs)')
+    parser.add_argument('--mark-edge', type=float, default=4.5,
+                       help='Distance of the combs from the paper edge in mm (default: 4.5)')
+
     args = parser.parse_args()
+    output = os.path.abspath(args.output)
+    pages_file = os.path.abspath(args.pages) if args.pages else None
+    layout = dict(size=tuple(float(v) for v in args.size.split('x')), gap=args.gap,
+                  grid=tuple(int(v) for v in args.grid.split('x')), cutlines=not args.no_cutlines,
+                  white=args.white, duplex_marks=args.duplex_marks,
+                  back_shift=tuple(float(v) for v in args.back_shift.split(',')), mark_edge=args.mark_edge)
     
     if not os.path.exists(args.folder):
         print(f"Error: Folder '{args.folder}' does not exist")
@@ -525,7 +635,7 @@ Batch file with \\newpage format:
     os.chdir(args.folder)
     
     if args.pages:
-        batch_mode_with_pages('.', args.pages, optimize)
+        batch_mode_with_pages('.', pages_file, optimize, output, **layout)
     elif args.batch or args.list:
         batch_mode('.', args.list, optimize)
     else:
