@@ -25,7 +25,8 @@ import io
 from tqdm import tqdm
 
 # Duplex marks: measuring combs in a black strip at the top and bottom of every page.
-# Front: white lines + labels. Back: white ticks, each shifted by another value (0.5 mm steps).
+# Front: white lines, like a ruler: 0 longest, whole mm medium, half mm short (left minus, right plus).
+# Back: white ticks, each shifted by another value (0.5 mm steps).
 # Light only passes where both sides are white, so against the light the tick lying on its line glows.
 # x comb (vertical ticks): value = how far to shift the back to the right (mm, seen from the front).
 # d comb (45 degree ticks): measures x and y together; shift down = x value - d value.
@@ -34,7 +35,7 @@ MARK_VALUES = [-2 + 0.5 * i for i in range(9)]
 MARK_STRIP = 4.0      # mm, height of the strip (cards: the cutting line starts right below it)
 MARK_X_CELL = 6.0     # mm, wider than the measuring range so no tick reaches the next cell
 MARK_D_CELL = 9.0
-MARK_LINE = 2.5       # mm, length of lines and ticks; the labels sit below them
+MARK_LINE = 2.5       # mm, length of lines and ticks
 
 
 class CardPrinter:
@@ -222,8 +223,10 @@ class CardPrinter:
         def box(x0, y0, x1, y1):
             shape([(x0, y0), (x1, y0), (x1, y1), (x0, y1)])
 
-        def label(v):
-            return '0' if v == 0 else f'{v:+.1f}'.replace('.', ',').replace(',0', '')
+        def start(v):
+            """Front lines like a ruler (no numbers, they came too close to the cutting line):
+            0 longest, whole mm medium, half mm short"""
+            return 0 if v == 0 else (0.5 if v == int(v) else 1.0)
 
         n = len(MARK_VALUES)
         total = n * (MARK_X_CELL + MARK_D_CELL) + 8
@@ -233,30 +236,24 @@ class CardPrinter:
             c.setFillColorRGB(0, 0, 0)
             box(x_start - 6, top, x_start + total + 2, top + MARK_STRIP)
             c.setFillColorRGB(1, 1, 1)
-            c.setFont('Helvetica', 3.5)
-            text_y = top + MARK_STRIP - 0.4
 
             # x comb: vertical line in the middle of each cell, on the back a tick shifted by v
             for i, v in enumerate(MARK_VALUES):
                 mid = x_start + (i + 0.5) * MARK_X_CELL
                 if front:
-                    box(mid - 0.2, top, mid + 0.2, top + MARK_LINE)
-                    c.drawCentredString(*point(mid, text_y), label(v))
+                    box(mid - 0.2, top + start(v), mid + 0.2, top + MARK_LINE)
                 else:
                     box(mid + v - 0.25, top + 0.1, mid + v + 0.25, top + MARK_LINE - 0.1)
 
             # d comb: 45 degree line (down to the right), on the back shifted right by v
             for i, v in enumerate(MARK_VALUES):
-                a = d_start + i * MARK_D_CELL + 3.0 + (0 if front else v)
-                w = 0.2 if front else 0.25
-                shape([(a - w, top), (a + w, top),
-                       (a + w + MARK_LINE, top + MARK_LINE), (a - w + MARK_LINE, top + MARK_LINE)])
+                a = d_start + i * MARK_D_CELL + 3.0
                 if front:
-                    c.drawCentredString(*point(a + MARK_LINE / 2, text_y), label(v))
-
-            if front:
-                c.drawString(*point(x_start - 4.5, text_y), 'x')
-                c.drawString(*point(d_start - 4.5, text_y), 'd')
+                    s, w = start(v), 0.2
+                else:
+                    a, s, w = a + v, 0, 0.25
+                shape([(a + s - w, top + s), (a + s + w, top + s),
+                       (a + w + MARK_LINE, top + MARK_LINE), (a - w + MARK_LINE, top + MARK_LINE)])
 
     def create_page_with_images(self, image_paths):
         """Create a complete page with exactly the provided images"""

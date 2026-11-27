@@ -68,7 +68,10 @@ Tick **Duplex marks** (CLI: `--duplex-marks`) to add measuring combs in a
 black strip at the top and bottom of every page (4.5 mm from the paper edge,
 `--mark-edge`). Print duplex, flip on long edge, and hold the sheet against
 the light: light only passes where both sides are white, so in each comb
-exactly one tick glows. Read its number:
+exactly one tick glows. The front lines work like a ruler (no numbers, they
+would come too close to the cutting line): the longest line is 0, medium lines
+are whole mm, short lines half mm; left is minus, right is plus. Count from the
+longest line to the glowing tick:
 
 - **x comb** (straight ticks): value = shift of the back to the right, in mm.
 - **d comb** (slanted ticks): measures x and y together;
